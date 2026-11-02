@@ -32,7 +32,7 @@
     --shadow-knob:0 1px 3px rgba(0,0,0,.3);
     --overlay:rgba(10,14,20,.55);
     --fs:1; --lh:1; --pw:980px;              /* text size, line spacing and page width (Settings) */
-    --app-qq:#4338CA; --app-ib:#1E7A4C; --app-cc:#C2410C; --app-rd:#1D4ED8;  /* each study app's own color, for the app switcher */
+    --app-qq:#4338CA; --app-ib:#1E7A4C; --app-cc:#C2410C; --app-rd:#1D4ED8; --app-tf:#0F766E;  /* each study app's own color, for the app switcher */
     --font-body:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
     --font-mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
     --font-doc:var(--font-body);
@@ -49,7 +49,7 @@
         --on-accent:#0B1220;
         --knob:#F4F6FA;
         --code-bg:#1C2531; --mark:#5B4A12; --qbar:#344257; --find:#5A3B12; --find-cur:#B7791F;
-        --app-qq:#8B87FF; --app-ib:#6FD3A0; --app-cc:#FB923C; --app-rd:#6EA8FE;
+        --app-qq:#8B87FF; --app-ib:#6FD3A0; --app-cc:#FB923C; --app-rd:#6EA8FE; --app-tf:#2DD4BF;
         --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
     }
   }
@@ -64,7 +64,7 @@
       --on-accent:#0B1220;
       --knob:#F4F6FA;
       --code-bg:#1C2531; --mark:#5B4A12; --qbar:#344257; --find:#5A3B12; --find-cur:#B7791F;
-      --app-qq:#8B87FF; --app-ib:#6FD3A0; --app-cc:#FB923C; --app-rd:#6EA8FE;
+      --app-qq:#8B87FF; --app-ib:#6FD3A0; --app-cc:#FB923C; --app-rd:#6EA8FE; --app-tf:#2DD4BF;
       --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
   }
   /* fonts (Settings > Text). Atkinson Hyperlegible: Copyright 2020 Braille Institute of America, Inc.,
@@ -157,7 +157,7 @@
   .appsw-item:hover, .appsw-item:focus-visible{background:var(--surface-2)}
   .appsw-item svg{width:30px; height:30px; flex:none; border-radius:8px}
   .appsw-item b{font-weight:inherit}
-  .appsw-item.qq b{color:var(--app-qq)} .appsw-item.ib b{color:var(--app-ib)} .appsw-item.cc b{color:var(--app-cc)} .appsw-item.rd b{color:var(--app-rd)}
+  .appsw-item.qq b{color:var(--app-qq)} .appsw-item.ib b{color:var(--app-ib)} .appsw-item.cc b{color:var(--app-cc)} .appsw-item.rd b{color:var(--app-rd)} .appsw-item.tf b{color:var(--app-tf)}
   .appsw-item[aria-current="page"]::after{content:""; margin-left:auto; width:8px; height:8px; border-radius:50%; background:var(--muted)}
   .appsw-home{display:flex; align-items:center; gap:12px; margin-top:6px; padding:9px 10px; border:1px solid var(--line); border-radius:var(--radius-sm);
     background:var(--surface-2); color:var(--ink); text-decoration:none; font-size:calc(15px * var(--fs)); font-weight:650}
@@ -403,6 +403,7 @@
           <a class="appsw-item ib" role="menuitem" href="../Class_Base/"><svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="swib" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#24935C"/><stop offset="1" stop-color="#16603B"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#swib)"/><rect x="132" y="92" width="268" height="190" rx="24" fill="#FFFFFF" fill-opacity=".42"/><rect x="92" y="130" width="282" height="206" rx="26" fill="#FFFFFF"/><path d="M136 186H290M136 230H252M136 274H214" fill="none" stroke="#1B7047" stroke-width="22" stroke-linecap="round"/><circle cx="338" cy="326" r="70" fill="#1B7047" stroke="#FFFFFF" stroke-width="30"/><path d="M392 380L432 420" fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round"/></svg><span>Info<b>Base</b></span></a>
           <a class="appsw-item cc" role="menuitem" href="../CwikCard/"><svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="swcc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F26B1D"/><stop offset="1" stop-color="#B83A0A"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#swcc)"/><rect x="168" y="92" width="232" height="300" rx="30" fill="#FFFFFF" fill-opacity=".42" transform="rotate(12 284 242)"/><g transform="rotate(-6 236 268)"><rect x="120" y="118" width="232" height="300" rx="30" fill="#FFFFFF"/><path d="M262 166L192 290H240L218 372L290 244H242Z" fill="#C2410C"/></g></svg><span>Cwik<b>Card</b></span></a>
           <a class="appsw-item rd" role="menuitem" href="../RunDown/" aria-current="page"><svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="swrd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2F6BEA"/><stop offset="1" stop-color="#1E40AF"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#swrd)"/><rect x="104" y="84" width="256" height="328" rx="30" fill="#FFFFFF"/><path d="M152 156H272" stroke="#1D4ED8" stroke-width="32" stroke-linecap="round"/><path d="M152 222H312M152 276H286M152 330H230" stroke="#1D4ED8" stroke-opacity=".5" stroke-width="22" stroke-linecap="round"/><circle cx="356" cy="360" r="82" fill="#1D4ED8" stroke="#FFFFFF" stroke-width="28"/><path d="M356 314V398M322 366L356 400L390 366" fill="none" stroke="#FFFFFF" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Run<b>Down</b></span></a>
+          <a class="appsw-item tf" role="menuitem" href="../TrainFrame/"><svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="swtf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#14A396"/><stop offset="1" stop-color="#0B5F59"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#swtf)"/><rect x="84" y="96" width="344" height="320" rx="34" fill="#FFFFFF"/><path d="M132 300C188 300 204 156 256 156S324 300 380 300" fill="none" stroke="#0F766E" stroke-width="26" stroke-linecap="round"/><path d="M132 300C188 300 204 156 256 156V300Z" fill="#0F766E" fill-opacity=".28"/><path d="M132 362H380" stroke="#0F766E" stroke-opacity=".35" stroke-width="14" stroke-linecap="round"/><path d="M132 362H256" stroke="#0F766E" stroke-width="14" stroke-linecap="round"/><circle cx="256" cy="362" r="25" fill="#0F766E" stroke="#FFFFFF" stroke-width="10"/></svg><span>Train<b>Frame</b></span></a>
           <a class="appsw-home" role="menuitem" href="../"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#131A24"/><rect x="14" y="14" width="16" height="16" rx="4" fill="#5145E6"/><rect x="34" y="14" width="16" height="16" rx="4" fill="#24935C"/><rect x="14" y="34" width="16" height="16" rx="4" fill="#E8611A"/><rect x="34" y="34" width="16" height="16" rx="4" fill="#2F6BEA"/></svg><span>Home<small>All study apps</small></span></a>
         </div>
       </div>
