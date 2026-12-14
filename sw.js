@@ -9,7 +9,7 @@
  * - Cache names start with "runDown-": every GitHub Pages project of this user shares the origin.
  */
 "use strict";
-const VERSION = "3c98a62c51a6"; // generated: tools/sw_version.py --sync
+const VERSION = "30170b165d7a"; // generated: tools/sw_version.py --sync
 const CACHE = "runDown-" + VERSION;
 const PRECACHE = [
   "./",

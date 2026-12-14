@@ -511,6 +511,105 @@ def run_overview(p):
         time.sleep(0.1)
     check("Try again reloads the frame, and the notice comes back", again.startswith("Not connected to OverView"), again)
     p.ev("document.getElementById('ovTest').remove()")
+    run_overview_newer(p)
+
+
+# A fake OverView parent answers the ovStore protocol on this page: hello, list, revs, put, del. A save made on
+# "another device" is a bump(): the server revision goes up, and this frame does not know until it checks.
+FAKE_OVERVIEW = r"""
+(function(){
+  var F = { listDelay: 0, delayed: false, stores: { docs: { d1: { rec: { id: 'd1', name: 'Shared', text: '# Shared\n\nFrom the other device', createdAt: 1, updatedAt: 1, caret: 0 }, rev: 1 } }, assets: {} } };
+  window.__ovFake = F;
+  F.bump = function(text){ var r = F.stores.docs.d1; r.rev++; r.rec = Object.assign({}, r.rec, { text: text, updatedAt: Date.now() }); };
+  window.__ovFakeListener = function(ev){
+    var d = ev.data;
+    if (!d || d.ovStore !== 1 || !ev.source) return;
+    var store = F.stores[d.store], cur = store && store[d.id];
+    var out = { ovStore: 1, reqId: d.reqId, ok: true, data: null };
+    if (d.op === "list") out.data = Object.keys(store).map(function(id){ return Object.assign({}, store[id].rec, { __rev: store[id].rev }); });
+    else if (d.op === "revs"){ out.data = {}; Object.keys(store).forEach(function(id){ out.data[id] = store[id].rev; }); }
+    else if (d.op === "put"){
+      if (cur ? d.base !== cur.rev : d.base !== undefined){ out.ok = false; out.error = "This was changed on another device. Reload to see its latest copy, then make the change again."; }
+      else { store[d.id] = { rec: d.record, rev: cur ? cur.rev + 1 : 1 }; out.data = { rev: store[d.id].rev }; }
+    }
+    else if (d.op === "del"){
+      if (cur && d.base !== cur.rev){ out.ok = false; out.error = "This was changed on another device. Reload to see its latest copy, then make the change again."; }
+      else delete store[d.id];
+    }
+    var send = function(){ ev.source.postMessage(out, "*"); };
+    if (d.op === "list" && F.listDelay){ F.delayed = true; setTimeout(function(){ F.delayed = false; send(); }, F.listDelay); }   // a slow startup load
+    else send();
+  };
+  window.addEventListener("message", window.__ovFakeListener);
+})();
+"""
+
+
+def run_overview_newer(p):
+    print("Inside OverView, newer saves")
+    FRAME = "document.getElementById('ovFake').contentWindow"
+    p.ev("localStorage.setItem('runDown:ovMoved', '1'); localStorage.setItem('runDown:last', 'd1');")   # no move of local records
+    p.ev(FAKE_OVERVIEW)
+    p.ev("window.__ovFake.listDelay = 1500")   # the startup load answers late
+    p.ev("(function(){ var f = document.createElement('iframe'); f.id = 'ovFake'; f.src = 'index.html'; "
+         "f.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:500px;border:0;z-index:999'; document.body.appendChild(f); })()")
+    SHOWS_DOC = "(function(){ var c = %s; return !!(c.__rd && c.__rd.src.indexOf('From the other device') >= 0); })()" % FRAME
+
+    def wait_for(js, tries=150):
+        for _ in range(tries):
+            if p.ev(js):
+                return True
+            time.sleep(0.1)
+        return False
+
+    # Startup guard: while the startup load is pending, focus and visibility must not reload the frame or compare
+    # against the empty revision list (a reload loop on every load). The frame keeps its marker and loads the doc.
+    pending = wait_for("window.__ovFake.delayed === true")
+    check("the startup load is pending when the frame gets focus and visibility events", pending)
+    p.ev(FRAME + ".__ovMark = 1")
+    p.ev(FRAME + ".dispatchEvent(new Event('focus'))")
+    p.ev(FRAME + ".document.dispatchEvent(new Event('visibilitychange'))")
+    loaded = wait_for(SHOWS_DOC)
+    check("the frame opens the document OverView holds", loaded)
+    check("events during the startup load do not reload the frame", p.ev(FRAME + ".__ovMark") == 1)
+    p.ev("window.__ovFake.listDelay = 0")
+
+    # (a) a newer save on the server reloads the frame by itself when nothing is unsaved.
+    p.ev(FRAME + ".__ovMark = 1")
+    p.ev("window.__ovFake.bump('From the other device, edited')")
+    time.sleep(2.5)   # past the 2 s throttle
+    p.ev(FRAME + ".document.dispatchEvent(new Event('visibilitychange'))")
+    reloaded = wait_for("(function(){ var c = %s; return c.__ovMark === undefined && !!c.__rd && c.__rd.src.indexOf('edited') >= 0; })()" % FRAME)
+    check("a newer save reloads the frame on visibilitychange, with no toast", reloaded)
+
+    # (a2) the same on window focus.
+    time.sleep(2.5)
+    p.ev(FRAME + ".__ovMark = 1")
+    p.ev("window.__ovFake.bump('From the other device, edited again')")
+    time.sleep(2.5)
+    p.ev(FRAME + ".dispatchEvent(new Event('focus'))")
+    reloaded = wait_for("(function(){ var c = %s; return c.__ovMark === undefined && !!c.__rd && c.__rd.src.indexOf('again') >= 0; })()" % FRAME)
+    check("a newer save reloads the frame on window focus", reloaded)
+
+    # (b) a save OverView refuses shows the newer-save notice, not "Couldn't save in this browser".
+    time.sleep(2.5)
+    p.ev(FRAME + ".__ovMark = 1")
+    spot = p.ev("(function(){ var r = %s.document.querySelector('#ed .ln').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()" % FRAME)
+    p.click(spot[0], spot[1])
+    time.sleep(0.3)
+    p.type("x")
+    time.sleep(1.2)   # the first save goes through: this frame is now at the server's revision
+    p.ev("window.__ovFake.bump('Changed on another device')")
+    p.type("y")
+    time.sleep(1.5)   # the refused save flushes after 600 ms; the revs check follows it
+    msg = p.ev("%s.document.getElementById('toastMsg').textContent" % FRAME)
+    shown = p.ev("!%s.document.getElementById('toast').classList.contains('hidden')" % FRAME)
+    still = p.ev(FRAME + ".__ovMark")
+    check("a refused save shows the newer-save notice with Reload, and says it was not saved",
+          shown and "A newer save from another device is on OverView." in msg and "your last change on this device was not saved." in msg, msg)
+    check("a refused save does not say Couldn't save in this browser", "Couldn't save" not in msg, msg)
+    check("a refused save does not reload the frame over the unsaved change", still == 1, still)
+    p.ev("window.removeEventListener('message', window.__ovFakeListener); document.getElementById('ovFake').remove();")
 
 
 if __name__ == "__main__":
