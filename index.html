@@ -598,6 +598,8 @@
 
       <h2 id="help-whatsnew">What's new</h2>
       <dl class="versions">
+        <dt>v1.0.6 &middot; December 2026</dt>
+        <dd>Inside OverView, RunDown notices a newer save from another device as soon as you come back to it (the window or tab is focused or shown, or you press a key or click after it sat idle). When nothing is unsaved it reloads by itself; when something is, a notice with a Reload button waits for you. A change that OverView refuses because another device saved first now says so, and says it was not saved, instead of "Couldn't save in this browser". Standalone, RunDown works as before.</dd>
         <dt>v1.0.5 &middot; December 2026</dt>
         <dd>Inside OverView, RunDown now says so when it isn't connected to OverView: documents are then saved on this device only, and a notice with a Try again button stays on screen until the page reloads. The same notice appears if OverView stops answering. A new version of RunDown inside OverView also applies itself once nothing is unsaved, instead of waiting for a Reload click. Standalone, RunDown works as before.</dd>
         <dt>v1.0.4 &middot; December 2026</dt>
@@ -678,7 +680,7 @@
 (function(){
   "use strict";
 
-  var APP_VERSION = "1.0.5";
+  var APP_VERSION = "1.0.6";
   var NS = "runDown:";   // every GitHub Pages project of this user shares one origin, so namespace every key
   var el = function(id){ return document.getElementById(id); };
   var IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
@@ -853,10 +855,14 @@
       });
     })).then(function(){ try { localStorage.setItem(FLAG, "1"); } catch (e){} });
   }
-  // A save made on another device is not in this page. When the page comes back to the front, and once a minute
-  // while it is open, it asks the server for the revisions. A newer one shows the same bar an app update uses.
-  // Nothing reloads by itself, so what is being typed is not lost.
-  OV.shownAt = 0;
+  // A save made on another device is not in this page. It asks the server for the revisions when the page gets
+  // activity (window focus, a visible tab, or the first press or click after it sat inactive) and once a minute
+  // while it is visible. At most one check runs at a time and at most one starts every 2 s. A newer revision
+  // reloads the page when nothing is unsaved; otherwise the same bar an app update uses offers the reload.
+  OV.shownAt = 0; OV.checkedAt = 0; OV.checking = false; OV.checkQueued = false;
+  OV.failed = {};            // "store/id" of a save OverView refused: that change is unsaved until the page reloads
+  OV.lastInput = Date.now(); OV.inactive = false;
+  OV.ready = false;          // true once the startup load has filled OV.revs: nothing is compared before that
   function newerSaved(){
     return Promise.all(OV_STORES.map(function(s){
       return ovCall({ op: "revs", store: s }).then(function(server){
@@ -867,17 +873,43 @@
       });
     })).then(function(flags){ return flags.indexOf(true) >= 0; }, function(){ return false; });
   }
+  // The page has unsaved work: a pending edit, a save queued or in flight, or a save OverView refused.
+  function unsavedNow(){ return !!saveTimer || savesOut > 0 || OV.busy > 0 || Object.keys(OV.failed).length > 0; }
   function checkForNewer(){
-    if (!OV.live || OV.busy > 0 || Date.now() - OV.shownAt < 300000) return;
+    if (!OV.live || !OV.ready || OV.checking) return;
+    var wait = 2000 - (Date.now() - OV.checkedAt);
+    if (wait > 0){   // throttled: run once more when the 2 s are up, so the last activity is not lost
+      if (!OV.checkQueued){ OV.checkQueued = true; setTimeout(function(){ OV.checkQueued = false; checkForNewer(); }, wait); }
+      return;
+    }
+    if (savesOut > 0 || OV.busy > 0) return;   // a save in flight would make the server look newer than this page
+    OV.checking = true; OV.checkedAt = Date.now();
     newerSaved().then(function(newer){
-      if (!newer || OV.busy > 0) return;
+      OV.checking = false;
+      if (!newer || savesOut > 0 || OV.busy > 0) return;
+      // Nothing to lose, and this page knows its records: take the newer copy now, with no toast. A page that knows
+      // no revisions yet never reloads by itself; it offers the reload instead.
+      if (!unsavedNow() && Object.keys(OV.revs).length){ location.reload(); return; }
+      if (Date.now() - OV.shownAt < 300000) return;     // the toast is not shown again within 5 minutes
       OV.shownAt = Date.now();
       showToast("A newer save from another device is on OverView.", "Reload", function(){ location.reload(); }, "update");
     });
   }
-  document.addEventListener("visibilitychange", function(){ if (document.visibilityState === "visible") checkForNewer(); });
+  // The first press or click after the page sat inactive (after a blur, after hidden, or 30 s with no input) checks.
+  function userActivity(){
+    var idle = Date.now() - OV.lastInput > 30000;
+    OV.lastInput = Date.now();
+    if (OV.inactive || idle){ OV.inactive = false; checkForNewer(); }
+  }
+  document.addEventListener("visibilitychange", function(){
+    if (document.visibilityState === "visible") checkForNewer(); else OV.inactive = true;
+  });
+  window.addEventListener("focus", function(){ OV.inactive = false; checkForNewer(); });
+  window.addEventListener("blur", function(){ OV.inactive = true; });
+  document.addEventListener("pointerdown", userActivity, true);
+  document.addEventListener("keydown", userActivity, true);
   window.addEventListener("pageshow", function(ev){ if (ev.persisted) checkForNewer(); });
-  setInterval(checkForNewer, 60000);
+  setInterval(function(){ if (document.visibilityState === "visible") checkForNewer(); }, 60000);
   function openStore(){
     // Inside OverView the local database is opened only if records still have to move to the server.
     return joinOverView().then(function(inOv){
@@ -933,18 +965,41 @@
   function copy(o){ return o == null ? o : JSON.parse(JSON.stringify(o)); }
   function saveFailed(e){
     setSaveState("error");
-    showToast("Couldn't save in this browser (" + ((e && e.message) || e) + "). Download a copy from Export.", "OK", null);
+    showToast((OV.live ? "Couldn't save to OverView (" : "Couldn't save in this browser (") + ((e && e.message) || e) + "). Download a copy from Export.", "OK", null);
+  }
+  // A put or del OverView refused. It is a conflict when the server has a newer revision of that record than this
+  // page saw, or the record is gone from the server. Only then is the newer-save notice shown.
+  function conflictFor(s, id){
+    return ovCall({ op: "revs", store: s }).then(function(server){
+      var known = OV.revs[s + "/" + id];
+      if (Object.prototype.hasOwnProperty.call(server, id)) return server[id] > (known || 0);
+      return known !== undefined;   // deleted on another device
+    }, function(){ return false; });
+  }
+  function saveRefused(s, id, e){
+    if (!OV.live) return saveFailed(e);
+    var key = s + "/" + id;
+    OV.failed[key] = true;   // unsaved until this page reloads: no automatic reload over it
+    return conflictFor(s, id).then(function(conflict){
+      if (!conflict){ saveFailed(e); return; }
+      setSaveState("error");
+      showToast("A newer save from another device is on OverView. Reload to see it; your last change on this device was not saved.", "Reload", function(){ location.reload(); }, "update");
+    });
   }
   var savesOut = 0;   // saves queued or running in saveChain; an update inside OverView waits for this to reach 0
   function putRecord(kind, rec){
     var c = copy(rec);
     savesOut++;
-    saveChain = saveChain.then(function(){ return store && store.put(kind, c); }).catch(saveFailed).then(function(){ savesOut--; });
+    saveChain = saveChain.then(function(){ return store && store.put(kind, c); })
+      .then(function(){ delete OV.failed[kind + "/" + c.id]; }, function(e){ return saveRefused(kind, c.id, e); })
+      .then(function(){ savesOut--; });
     return saveChain;
   }
   function delRecord(kind, id){
     savesOut++;
-    saveChain = saveChain.then(function(){ return store && store.del(kind, id); }).catch(saveFailed).then(function(){ savesOut--; });
+    saveChain = saveChain.then(function(){ return store && store.del(kind, id); })
+      .then(function(){ delete OV.failed[kind + "/" + id]; }, function(e){ return saveRefused(kind, id, e); })
+      .then(function(){ savesOut--; });
     return saveChain;
   }
 
@@ -3298,6 +3353,7 @@
   }).then(function(){
     return Promise.all([store.getAll("docs"), store.getAll("assets")]);
   }).then(function(r){
+    OV.ready = true;   // the startup load has filled OV.revs (inside OverView), so the revision check can compare
     r[1].forEach(function(a){ if (a && a.id && typeof a.data === "string") ASSETS[a.id] = a; });
     r[0].forEach(function(d){ if (d && d.id && typeof d.text === "string") DOCS[d.id] = d; });
     var last = null; try { last = localStorage.getItem(NS + "last"); } catch (e){}
