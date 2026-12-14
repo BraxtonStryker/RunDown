@@ -763,7 +763,113 @@
     return { get: function(k){ return k in m ? m[k] : null; }, set: function(k, v){ m[k] = v; }, remove: function(k){ delete m[k]; }, keys: function(){ return Object.keys(m); } };
   }
   var storeReason = "";   // why this page isn't on IndexedDB (empty while it is)
+  /* ---------- Sync inside OverView: when this page is a frame of OverView, its records are kept on OverView's
+     server, so every device that opens the app there sees the same ones. On its own address it keeps them in
+     this browser, as before. Settings and open tabs stay on each device. ---------- */
+  var OV_STORES = ["docs", "assets"];   // the record stores that are shared; anything else stays on this device
+  var OV_SKIP = function(s, rec){ return s === "docs" && isUntouchedWelcome(rec); };       // optional: a local record that is not worth moving to the server
+  var OV = { pending: {}, n: 0, revs: {}, busy: 0, live: false };   // revs: the revision of each record this page last saw
+  window.addEventListener("message", function(ev){
+    var d = ev.data;
+    if (!d || d.ovStore !== 1 || !OV.pending[d.reqId]) return;
+    var p = OV.pending[d.reqId]; delete OV.pending[d.reqId];
+    if (d.ok) p.resolve(d.data); else p.reject(new Error(d.error || "Saving failed"));
+  });
+  function ovCall(msg, waitMs){
+    return new Promise(function(resolve, reject){
+      var reqId = ++OV.n;
+      OV.pending[reqId] = { resolve: resolve, reject: reject };
+      setTimeout(function(){ if (OV.pending[reqId]){ delete OV.pending[reqId]; reject(new Error("OverView did not answer")); } }, waitMs || 15000);
+      msg.ovStore = 1; msg.reqId = reqId;
+      window.parent.postMessage(msg, "*");
+    });
+  }
+  // Is this page a frame of OverView that answers? Tried a few times, since OverView may not be listening yet.
+  function joinOverView(){
+    if (window.parent === window) return Promise.resolve(false);
+    var tries = 0;
+    function attempt(){
+      tries++;
+      return ovCall({ op: "hello" }, 1000).then(function(){ return true; }, function(){ return tries < 6 ? attempt() : false; });
+    }
+    return attempt();
+  }
+  function ovBackend(){
+    // A save or delete counts as busy until OverView answers, so the page does not reload over it.
+    function saving(p){ OV.busy++; return p.then(function(v){ OV.busy--; return v; }, function(e){ OV.busy--; throw e; }); }
+    return {
+      kind: "overview",
+      getAll: function(s){
+        return ovCall({ op: "list", store: s }).then(function(recs){
+          return recs.map(function(rec){
+            OV.revs[s + "/" + rec.id] = rec.__rev;
+            var copy = Object.assign({}, rec); delete copy.__rev; return copy;
+          });
+        });
+      },
+      // A save says which revision it was based on. OverView refuses it when a newer one was saved elsewhere.
+      put: function(s, v){
+        var key = s + "/" + v.id;
+        return saving(ovCall({ op: "put", store: s, id: v.id, record: v, base: OV.revs[key] }).then(function(d){ OV.revs[key] = d.rev; }));
+      },
+      del: function(s, id){
+        var key = s + "/" + id;
+        return saving(ovCall({ op: "del", store: s, id: id, base: OV.revs[key] }).then(function(){ delete OV.revs[key]; }));
+      }
+    };
+  }
+  // Records this device kept on its own before it joined OverView go to the server once. A record the server
+  // already has is left alone, so a delete made on another device is not undone by this one.
+  function moveDeviceRecords(local){
+    var FLAG = NS + "ovMoved";
+    if (localStorage.getItem(FLAG)) return Promise.resolve();
+    return Promise.all(OV_STORES.map(function(s){
+      return Promise.all([local.getAll(s), ovCall({ op: "list", store: s })]).then(function(r){
+        var have = {};
+        r[1].forEach(function(x){ have[x.id] = true; });
+        return Promise.all(r[0].filter(function(rec){
+          return rec && rec.id && !have[rec.id] && !(OV_SKIP && OV_SKIP(s, rec));
+        }).map(function(rec){ return ovCall({ op: "put", store: s, id: rec.id, record: rec }); }));
+      });
+    })).then(function(){ try { localStorage.setItem(FLAG, "1"); } catch (e){} });
+  }
+  // A save made on another device is not in this page. When the page comes back to the front, and once a minute
+  // while it is open, it asks the server for the revisions. A newer one shows the same bar an app update uses.
+  // Nothing reloads by itself, so what is being typed is not lost.
+  OV.shownAt = 0;
+  function newerSaved(){
+    return Promise.all(OV_STORES.map(function(s){
+      return ovCall({ op: "revs", store: s }).then(function(server){
+        var prefix = s + "/", seen = {}, id, key;
+        for (id in server){ seen[prefix + id] = true; if (OV.revs[prefix + id] !== server[id]) return true; }
+        for (key in OV.revs){ if (key.indexOf(prefix) === 0 && !seen[key]) return true; }   // deleted on another device
+        return false;
+      });
+    })).then(function(flags){ return flags.indexOf(true) >= 0; }, function(){ return false; });
+  }
+  function checkForNewer(){
+    if (!OV.live || OV.busy > 0 || Date.now() - OV.shownAt < 300000) return;
+    newerSaved().then(function(newer){
+      if (!newer || OV.busy > 0) return;
+      OV.shownAt = Date.now();
+      showToast("A newer save from another device is on OverView.", "Reload", function(){ location.reload(); }, "update");
+    });
+  }
+  document.addEventListener("visibilitychange", function(){ if (document.visibilityState === "visible") checkForNewer(); });
+  window.addEventListener("pageshow", function(ev){ if (ev.persisted) checkForNewer(); });
+  setInterval(checkForNewer, 60000);
   function openStore(){
+    // Inside OverView the local database is opened only if records still have to move to the server.
+    return joinOverView().then(function(inOv){
+      if (!inOv) return openLocalStore();
+      OV.live = true;
+      if (localStorage.getItem(NS + "ovMoved")) return ovBackend();
+      return openLocalStore().then(function(local){
+        return moveDeviceRecords(local).catch(function(){}).then(function(){ return ovBackend(); });
+      });
+    });
+  }
+  function openLocalStore(){
     return openIdb().catch(function(e){
       storeReason = (e && e.message) || String(e);
       try { localStorage.setItem(NS + "probe", "1"); localStorage.removeItem(NS + "probe"); return mapBackend("localstorage", lsArea()); }
@@ -2416,7 +2522,7 @@
     var t = []; try { t = JSON.parse(localStorage.getItem(NS + "tabs")) || []; } catch (e){}
     t = Array.isArray(t) ? t : [];
     TABS = t.filter(function(id, i, a){ return DOCS[id] && a.indexOf(id) === i; });
-    PARKED_TABS = store && store.kind === "indexeddb" ? [] : t.filter(function(id, i, a){ return !DOCS[id] && a.indexOf(id) === i; });
+    PARKED_TABS = store && (store.kind === "indexeddb" || store.kind === "overview") ? [] : t.filter(function(id, i, a){ return !DOCS[id] && a.indexOf(id) === i; });
   }
   function addTab(id){
     if (TABS.indexOf(id) < 0){ var at = TABS.indexOf(curId); if (at < 0 || id === curId) TABS.push(id); else TABS.splice(at + 1, 0, id); saveTabs(); }
@@ -3141,7 +3247,7 @@
   openStore().then(function(s){
     store = s;
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){});   // not awaited: it can sit unresolved
-    if (s.kind !== "indexeddb"){
+    if (s.kind !== "indexeddb" && s.kind !== "overview"){
       var b = el("storageBanner"), slow = /did not respond/.test(storeReason);
       b.classList.remove("hidden");
       b.textContent = s.kind === "memory" ? "This browser won't let RunDown save, so your writing is lost when the tab closes. Download what you write from Export."
