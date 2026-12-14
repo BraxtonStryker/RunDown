@@ -518,7 +518,7 @@ def run_overview(p):
 # "another device" is a bump(): the server revision goes up, and this frame does not know until it checks.
 FAKE_OVERVIEW = r"""
 (function(){
-  var F = { listDelay: 0, delayed: false, stores: { docs: { d1: { rec: { id: 'd1', name: 'Shared', text: '# Shared\n\nFrom the other device', createdAt: 1, updatedAt: 1, caret: 0 }, rev: 1 } }, assets: {} } };
+  var F = { listDelay: 0, delayed: false, revsDelay: 0, stores: { docs: { d1: { rec: { id: 'd1', name: 'Shared', text: '# Shared\n\nFrom the other device', createdAt: 1, updatedAt: 1, caret: 0 }, rev: 1 } }, assets: {} } };
   window.__ovFake = F;
   F.bump = function(text){ var r = F.stores.docs.d1; r.rev++; r.rec = Object.assign({}, r.rec, { text: text, updatedAt: Date.now() }); };
   window.__ovFakeListener = function(ev){
@@ -538,6 +538,7 @@ FAKE_OVERVIEW = r"""
     }
     var send = function(){ ev.source.postMessage(out, "*"); };
     if (d.op === "list" && F.listDelay){ F.delayed = true; setTimeout(function(){ F.delayed = false; send(); }, F.listDelay); }   // a slow startup load
+    else if (d.op === "revs" && F.revsDelay) setTimeout(send, F.revsDelay);   // a slow activation check
     else send();
   };
   window.addEventListener("message", window.__ovFakeListener);
@@ -590,6 +591,51 @@ def run_overview_newer(p):
     p.ev(FRAME + ".dispatchEvent(new Event('focus'))")
     reloaded = wait_for("(function(){ var c = %s; return c.__ovMark === undefined && !!c.__rd && c.__rd.src.indexOf('again') >= 0; })()" % FRAME)
     check("a newer save reloads the frame on window focus", reloaded)
+
+    def caret_spot(i):
+        return p.ev("(function(){ var r = %s.document.querySelectorAll('#ed .ln')[%d].getBoundingClientRect(); "
+                    "return [r.left + r.width / 2, r.top + r.height / 2]; })()" % (FRAME, i))
+
+    # (c) a caret move alone in a frame another device has changed: the frame reloads by itself, with no notice and
+    # no "not saved" text. The press that moves the caret starts the activation check, which finds the newer copy.
+    time.sleep(2.5)
+    p.ev(FRAME + ".dispatchEvent(new Event('blur'))")   # the frame is inactive
+    p.ev(FRAME + ".__ovMark = 1")
+    p.ev("window.__ovFake.bump('Caret case one, edited elsewhere')")
+    time.sleep(2.5)
+    p.click(*caret_spot(0))
+    reloaded = wait_for("(function(){ var c = %s; return c.__ovMark === undefined && !!c.__rd && c.__rd.src.indexOf('one, edited') >= 0; })()" % FRAME)
+    check("a caret move in a frame another device changed reloads it, with no notice", reloaded)
+
+    # (c2) the editor loses the caret while the server is newer: that caret-only save is refused, and the frame
+    # reloads without a notice (it used to say "your last change on this device was not saved").
+    time.sleep(2.5)
+    p.click(*caret_spot(0))
+    time.sleep(1)   # the press's own check finds nothing newer
+    p.ev(FRAME + ".dispatchEvent(new Event('blur'))")
+    p.ev(FRAME + ".__ovMark = 1")
+    p.ev("window.__ovFake.bump('Caret case two, edited elsewhere')")
+    time.sleep(0.3)
+    p.ev(FRAME + ".document.getElementById('ed').blur()")   # the caret save goes out and OverView refuses it
+    reloaded = wait_for("(function(){ var c = %s; return c.__ovMark === undefined && !!c.__rd && c.__rd.src.indexOf('two, edited') >= 0; })()" % FRAME)
+    check("a refused caret-only save reloads the frame, with no notice", reloaded)
+
+    # (c3) the same caret save while an activation check is still waiting for OverView: it is held, and the check
+    # reloads the frame without the save ever going out.
+    time.sleep(2.5)
+    p.click(*caret_spot(0))
+    time.sleep(1)
+    p.ev(FRAME + ".dispatchEvent(new Event('blur'))")
+    p.ev(FRAME + ".__ovMark = 1")
+    p.ev("window.__ovFake.bump('Caret case three, edited elsewhere')")
+    p.ev("window.__ovFake.revsDelay = 1200")   # the check's answer comes late
+    time.sleep(2.5)
+    p.click(*caret_spot(0))   # starts the check
+    time.sleep(0.2)
+    p.ev(FRAME + ".document.getElementById('ed').blur()")   # the caret save is held while the check runs
+    reloaded = wait_for("(function(){ var c = %s; return c.__ovMark === undefined && !!c.__rd && c.__rd.src.indexOf('three, edited') >= 0; })()" % FRAME, tries=200)
+    p.ev("window.__ovFake.revsDelay = 0")
+    check("a caret save held during an activation check reloads the frame, with no notice", reloaded)
 
     # (b) a save OverView refuses shows the newer-save notice, not "Couldn't save in this browser".
     time.sleep(2.5)
