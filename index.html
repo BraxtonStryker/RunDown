@@ -598,6 +598,8 @@
 
       <h2 id="help-whatsnew">What's new</h2>
       <dl class="versions">
+        <dt>v1.0.7 &middot; December 2026</dt>
+        <dd>Inside OverView, moving the caret in a document that another device has changed no longer shows a "not saved" notice. The page takes the newer copy and reloads by itself, because nothing you typed is lost. A notice still appears, with a Reload button, when you have typed a change that OverView refuses. Standalone, RunDown works as before.</dd>
         <dt>v1.0.6 &middot; December 2026</dt>
         <dd>Inside OverView, RunDown notices a newer save from another device as soon as you come back to it (the window or tab is focused or shown, or you press a key or click after it sat idle). When nothing is unsaved it reloads by itself; when something is, a notice with a Reload button waits for you. A change that OverView refuses because another device saved first now says so, and says it was not saved, instead of "Couldn't save in this browser". Standalone, RunDown works as before.</dd>
         <dt>v1.0.5 &middot; December 2026</dt>
@@ -680,7 +682,7 @@
 (function(){
   "use strict";
 
-  var APP_VERSION = "1.0.6";
+  var APP_VERSION = "1.0.7";
   var NS = "runDown:";   // every GitHub Pages project of this user shares one origin, so namespace every key
   var el = function(id){ return document.getElementById(id); };
   var IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
@@ -825,6 +827,7 @@
         return ovCall({ op: "list", store: s }).then(function(recs){
           return recs.map(function(rec){
             OV.revs[s + "/" + rec.id] = rec.__rev;
+            if (s === "docs") OV.serverText[rec.id] = serverCopy(rec);
             var copy = Object.assign({}, rec); delete copy.__rev; return copy;
           });
         });
@@ -863,6 +866,15 @@
   OV.failed = {};            // "store/id" of a save OverView refused: that change is unsaved until the page reloads
   OV.lastInput = Date.now(); OV.inactive = false;
   OV.ready = false;          // true once the startup load has filled OV.revs: nothing is compared before that
+  OV.serverText = {};        // doc id -> { text, name } as OverView last held (or acknowledged) it
+  OV.realOut = 0;            // saves in flight or queued that change more than the caret
+  OV.flushAfterCheck = false; // a caret-only save held back while an activation check runs
+  function serverCopy(rec){ return { text: rec.text, name: rec.name || "" }; }
+  // A document whose text and name match what OverView holds: at most its caret has changed.
+  function sameAsServer(d){
+    var s = OV.serverText[d.id];
+    return !!s && s.text === d.text && s.name === (d.name || "");
+  }
   function newerSaved(){
     return Promise.all(OV_STORES.map(function(s){
       return ovCall({ op: "revs", store: s }).then(function(server){
@@ -874,7 +886,11 @@
     })).then(function(flags){ return flags.indexOf(true) >= 0; }, function(){ return false; });
   }
   // The page has unsaved work: a pending edit, a save queued or in flight, or a save OverView refused.
-  function unsavedNow(){ return !!saveTimer || savesOut > 0 || OV.busy > 0 || Object.keys(OV.failed).length > 0; }
+  // A caret move alone is not unsaved work, so it never keeps the page from reloading.
+  function unsavedNow(){
+    var d = DOCS[curId];
+    return (!!saveTimer && (!d || !sameAsServer(d))) || OV.realOut > 0 || Object.keys(OV.failed).length > 0;
+  }
   function checkForNewer(){
     if (!OV.live || !OV.ready || OV.checking) return;
     var wait = 2000 - (Date.now() - OV.checkedAt);
@@ -886,9 +902,12 @@
     OV.checking = true; OV.checkedAt = Date.now();
     newerSaved().then(function(newer){
       OV.checking = false;
-      if (!newer || savesOut > 0 || OV.busy > 0) return;
-      // Nothing to lose, and this page knows its records: take the newer copy now, with no toast. A page that knows
-      // no revisions yet never reloads by itself; it offers the reload instead.
+      var flush = OV.flushAfterCheck; OV.flushAfterCheck = false;
+      // A newer copy found while a save is in flight is not dropped: the check runs again once the saves have settled.
+      if (newer && (savesOut > 0 || OV.busy > 0)){ saveChain.then(checkForNewer); return; }
+      if (!newer){ if (flush) flushSave(); return; }   // nothing newer: the held caret save goes out now
+      // Nothing to lose, and this page knows its records: take the newer copy now, with no toast, and the held
+      // caret save is not sent. A page that knows no revisions yet never reloads by itself; it offers the reload instead.
       if (!unsavedNow() && Object.keys(OV.revs).length){ location.reload(); return; }
       if (Date.now() - OV.shownAt < 300000) return;     // the toast is not shown again within 5 minutes
       OV.shownAt = Date.now();
@@ -976,30 +995,41 @@
       return known !== undefined;   // deleted on another device
     }, function(){ return false; });
   }
-  function saveRefused(s, id, e){
+  // Reloads once the saves queued so far have settled, if nothing real is left unsaved by then.
+  function reloadWhenIdle(){ saveChain.then(function(){ if (!unsavedNow()) location.reload(); }); }
+  // caretOnly: the refused save changed only where the caret is. Nothing is lost by taking the newer copy, so no
+  // notice is shown and the page reloads once it is idle. A real change refused stays unsaved until a reload.
+  function saveRefused(s, id, e, caretOnly){
     if (!OV.live) return saveFailed(e);
     var key = s + "/" + id;
-    OV.failed[key] = true;   // unsaved until this page reloads: no automatic reload over it
+    if (!caretOnly) OV.failed[key] = true;   // unsaved until this page reloads: no automatic reload over it
     return conflictFor(s, id).then(function(conflict){
+      if (caretOnly && conflict){ reloadWhenIdle(); return; }
       if (!conflict){ saveFailed(e); return; }
       setSaveState("error");
       showToast("A newer save from another device is on OverView. Reload to see it; your last change on this device was not saved.", "Reload", function(){ location.reload(); }, "update");
     });
   }
   var savesOut = 0;   // saves queued or running in saveChain; an update inside OverView waits for this to reach 0
-  function putRecord(kind, rec){
+  function putRecord(kind, rec, caretOnly){
     var c = copy(rec);
-    savesOut++;
+    savesOut++; if (!caretOnly) OV.realOut++;
     saveChain = saveChain.then(function(){ return store && store.put(kind, c); })
-      .then(function(){ delete OV.failed[kind + "/" + c.id]; }, function(e){ return saveRefused(kind, c.id, e); })
-      .then(function(){ savesOut--; });
+      .then(function(){
+        if (kind === "docs") OV.serverText[c.id] = serverCopy(c);
+        delete OV.failed[kind + "/" + c.id];
+      }, function(e){ return saveRefused(kind, c.id, e, !!caretOnly); })
+      .then(function(){ savesOut--; if (!caretOnly) OV.realOut--; });
     return saveChain;
   }
   function delRecord(kind, id){
-    savesOut++;
+    savesOut++; OV.realOut++;
     saveChain = saveChain.then(function(){ return store && store.del(kind, id); })
-      .then(function(){ delete OV.failed[kind + "/" + id]; }, function(e){ return saveRefused(kind, id, e); })
-      .then(function(){ savesOut--; });
+      .then(function(){
+        if (kind === "docs") delete OV.serverText[id];
+        delete OV.failed[kind + "/" + id];
+      }, function(e){ return saveRefused(kind, id, e, false); })
+      .then(function(){ savesOut--; OV.realOut--; });
     return saveChain;
   }
 
@@ -2526,11 +2556,16 @@
   function flushSave(){
     clearTimeout(saveTimer); saveTimer = null;
     var d = DOCS[curId]; if (!d) return saveChain;
+    // A caret-only save waits for an activation check that is running. If the check finds a newer copy and nothing
+    // real is unsaved, the page reloads and this save is never sent.
+    if (OV.live && OV.checking && sameAsServer(d)){ OV.flushAfterCheck = true; return saveChain; }
+    OV.flushAfterCheck = false;
+    var caretOnly = OV.live && sameAsServer(d);
     d.caret = sel.f;
     if (!d.name) document.title = docTitle(d) + " - RunDown";
     el("docName").placeholder = autoTitle(d.text) || "Untitled";
     renderTabs();
-    return putRecord("docs", d).then(function(){ if (!saveTimer && el("saveState").textContent !== "Not saved") setSaveState("saved"); });
+    return putRecord("docs", d, caretOnly).then(function(){ if (!saveTimer && el("saveState").textContent !== "Not saved") setSaveState("saved"); });
   }
   function docTitle(d){ return (d.name && d.name.trim()) || autoTitle(d.text) || "Untitled"; }
   function autoTitle(text){
