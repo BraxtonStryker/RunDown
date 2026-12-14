@@ -595,6 +595,8 @@
 
       <h2 id="help-whatsnew">What's new</h2>
       <dl class="versions">
+        <dt>v1.0.4 &middot; December 2026</dt>
+        <dd>Fixed documents disappearing on refresh. When the browser's main storage was slow or failed on one load, what you wrote went to a backup copy that the next load never read. That copy now moves into the main storage when it next opens, and if the main storage opens late, RunDown offers a reload to show your documents.</dd>
         <dt>v1.0.3 &middot; October 2026</dt>
         <dd>Switching tabs, or going to Documents and back, returns you to where you were in each document, with your cursor where you left it, instead of jumping to the top.</dd>
         <dt>v1.0.2 &middot; October 2026</dt>
@@ -671,7 +673,7 @@
 (function(){
   "use strict";
 
-  var APP_VERSION = "1.0.3";
+  var APP_VERSION = "1.0.4";
   var NS = "runDown:";   // every GitHub Pages project of this user shares one origin, so namespace every key
   var el = function(id){ return document.getElementById(id); };
   var IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
@@ -718,7 +720,8 @@
   function openIdb(){
     return new Promise(function(resolve, reject){
       if (!window.indexedDB) return reject(new Error("IndexedDB is not available"));
-      var timer = setTimeout(function(){ reject(new Error("IndexedDB did not respond")); }, 5000); // seen hanging in some setups
+      var late = false;   // set once the wait has given up: this page is then running on its backup storage
+      var timer = setTimeout(function(){ late = true; reject(new Error("IndexedDB did not respond")); }, 5000); // seen hanging in some setups
       var r;
       try { r = indexedDB.open(DB_NAME, DB_VERSION); } catch (e){ clearTimeout(timer); return reject(e); }
       r.onupgradeneeded = function(){
@@ -726,7 +729,12 @@
         if (!db.objectStoreNames.contains("docs")) db.createObjectStore("docs", { keyPath: "id" });
         if (!db.objectStoreNames.contains("assets")) db.createObjectStore("assets", { keyPath: "id" });
       };
-      r.onsuccess = function(){ clearTimeout(timer); var db = r.result; db.onversionchange = function(){ db.close(); }; resolve(idbBackend(db)); };
+      r.onsuccess = function(){
+        clearTimeout(timer);
+        var db = r.result; db.onversionchange = function(){ db.close(); };
+        if (late){ db.close(); return showLateStore(); }   // it answered after this page had started on its backup storage
+        resolve(idbBackend(db));
+      };
       r.onerror = function(){ clearTimeout(timer); reject(r.error); };
       r.onblocked = function(){ clearTimeout(timer); reject(new Error("IndexedDB is blocked by another tab")); };
     });
@@ -754,11 +762,41 @@
     var m = {};
     return { get: function(k){ return k in m ? m[k] : null; }, set: function(k, v){ m[k] = v; }, remove: function(k){ delete m[k]; }, keys: function(){ return Object.keys(m); } };
   }
+  var storeReason = "";   // why this page isn't on IndexedDB (empty while it is)
   function openStore(){
-    return openIdb().catch(function(){
+    return openIdb().catch(function(e){
+      storeReason = (e && e.message) || String(e);
       try { localStorage.setItem(NS + "probe", "1"); localStorage.removeItem(NS + "probe"); return mapBackend("localstorage", lsArea()); }
-      catch (e){ return mapBackend("memory", memArea()); }
+      catch (err){ return mapBackend("memory", memArea()); }
     });
+  }
+  // A page that couldn't use IndexedDB saved into localStorage (or memory). Once IndexedDB opens, those records move into it:
+  // the newer copy of a document wins, an untouched Welcome document is dropped, and each localStorage key is removed only
+  // after its copy is stored. Before this, documents saved in such a page were stranded, and they vanished on the next load.
+  function isUntouchedWelcome(d){ return d.text === WELCOME && !d.name && d.createdAt === d.updatedAt; }
+  function moveFallbackToIdb(fallback, db){
+    var none = function(){ return []; };
+    return Promise.all([fallback.getAll("docs").catch(none), fallback.getAll("assets").catch(none), db.getAll("docs"), db.getAll("assets")]).then(function(r){
+      var inDocs = {}, inAssets = {}, jobs = [];
+      r[2].forEach(function(d){ if (d && d.id) inDocs[d.id] = d; });
+      r[3].forEach(function(a){ if (a && a.id) inAssets[a.id] = a; });
+      r[0].forEach(function(d){
+        if (!d || !d.id || typeof d.text !== "string") return;
+        var have = inDocs[d.id];
+        if (!isUntouchedWelcome(d) && (!have || (d.updatedAt || 0) > (have.updatedAt || 0))){
+          jobs.push(db.put("docs", d).then(function(){ return fallback.del("docs", d.id); }));
+        } else jobs.push(fallback.del("docs", d.id));
+      });
+      r[1].forEach(function(a){
+        if (!a || !a.id || typeof a.data !== "string") return;
+        if (!inAssets[a.id]) jobs.push(db.put("assets", a).then(function(){ return fallback.del("assets", a.id); }));
+        else jobs.push(fallback.del("assets", a.id));
+      });
+      return Promise.all(jobs);
+    });
+  }
+  function showLateStore(){
+    showToast("Your saved documents have opened. Reload to show them here.", "Reload", function(){ location.reload(); }, "update");
   }
 
   var store = null;
@@ -2372,10 +2410,13 @@
   ["wheel", "touchstart", "keydown", "mousedown"].forEach(function(t){ window.addEventListener(t, function(){ viewUserScrolled = true; }, { passive: true, capture: true }); });
   /* ---------- Open documents as tabs: next to the name in the sticky bar above the page, kept in localStorage runDown:tabs ---------- */
   var TABS = [], UNDO = {};   // UNDO: doc id -> { u, r, text }, the undo history of a tab that isn't showing
-  function saveTabs(){ try { localStorage.setItem(NS + "tabs", JSON.stringify(TABS)); } catch (e){} }
+  var PARKED_TABS = [];       // saved tabs for documents this page can't see yet (IndexedDB still opening): kept, not dropped
+  function saveTabs(){ try { localStorage.setItem(NS + "tabs", JSON.stringify(TABS.concat(PARKED_TABS))); } catch (e){} }
   function loadTabs(){
     var t = []; try { t = JSON.parse(localStorage.getItem(NS + "tabs")) || []; } catch (e){}
-    TABS = (Array.isArray(t) ? t : []).filter(function(id, i, a){ return DOCS[id] && a.indexOf(id) === i; });
+    t = Array.isArray(t) ? t : [];
+    TABS = t.filter(function(id, i, a){ return DOCS[id] && a.indexOf(id) === i; });
+    PARKED_TABS = store && store.kind === "indexeddb" ? [] : t.filter(function(id, i, a){ return !DOCS[id] && a.indexOf(id) === i; });
   }
   function addTab(id){
     if (TABS.indexOf(id) < 0){ var at = TABS.indexOf(curId); if (at < 0 || id === curId) TABS.push(id); else TABS.splice(at + 1, 0, id); saveTabs(); }
@@ -3096,10 +3137,21 @@
   if (window.ResizeObserver) new ResizeObserver(setDbh).observe(el("bars").firstElementChild); else setDbh();
   setupAppSwitch();
   setupServiceWorker();
+  var migrateError = null;
   openStore().then(function(s){
     store = s;
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){});   // not awaited: it can sit unresolved
-    if (s.kind !== "indexeddb"){ var b = el("storageBanner"); b.classList.remove("hidden"); b.textContent = s.kind === "memory" ? "This browser won't let RunDown save, so your writing is lost when the tab closes. Download what you write from Export." : "RunDown is using the browser's smaller backup storage. Keep documents short, or download them from Export."; }
+    if (s.kind !== "indexeddb"){
+      var b = el("storageBanner"), slow = /did not respond/.test(storeReason);
+      b.classList.remove("hidden");
+      b.textContent = s.kind === "memory" ? "This browser won't let RunDown save, so your writing is lost when the tab closes. Download what you write from Export."
+        : slow ? "Your saved documents are still opening, so this page is using the browser's smaller backup storage. What you write here moves into the main storage on the next reload."
+        : "This browser's main storage didn't open (" + storeReason + "), so RunDown is using its smaller backup storage. What you write here moves over the next time it opens.";
+      return null;
+    }
+    // this page can use IndexedDB: bring in whatever an earlier page saved into localStorage while it couldn't
+    return moveFallbackToIdb(mapBackend("localstorage", lsArea()), store).catch(function(e){ migrateError = e; });
+  }).then(function(){
     return Promise.all([store.getAll("docs"), store.getAll("assets")]);
   }).then(function(r){
     r[1].forEach(function(a){ if (a && a.id && typeof a.data === "string") ASSETS[a.id] = a; });
@@ -3109,6 +3161,7 @@
     if (!last || !DOCS[last]) last = sortedDocs()[0].id;
     loadTabs();
     openDoc(last, false);
+    if (migrateError) showToast("Some documents from backup storage couldn't move yet (" + ((migrateError && migrateError.message) || migrateError) + "). They'll move on the next reload.", "OK", null);
   }).catch(function(e){
     var b = el("storageBanner"); b.classList.remove("hidden"); b.classList.add("bad");
     b.textContent = "Couldn't open this browser's storage: " + ((e && e.message) || e);
