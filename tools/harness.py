@@ -182,6 +182,7 @@ def main():
             time.sleep(0.1)
         time.sleep(0.6)
         run(p, shots)
+        run_overview(p)
         check("no script errors", not p.errors, p.errors)
     finally:
         chrome.kill()
@@ -481,6 +482,35 @@ def run(p, shots):
     check("document survives a reload", S() == saved, (S()[:60], saved[:60]))
     if shots:
         p.shot(os.path.join(shots, "typed.png"))
+
+
+def run_overview(p):
+    print("Inside OverView")
+    check("standalone shows no OverView notice", p.ev("document.getElementById('ovNotice').classList.contains('hidden')"))
+    # The frame's parent is this page. It never answers the ovStore hello, as when OverView is not there.
+    p.ev("(function(){ var f = document.createElement('iframe'); f.id = 'ovTest'; f.src = 'index.html'; "
+         "f.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:500px;border:0;z-index:999'; document.body.appendChild(f); })()")
+    FRAME_NOTICE = ("(function(){ var f = document.getElementById('ovTest'), d = f && f.contentDocument, n = d && d.getElementById('ovNotice');"
+                    " return n && !n.classList.contains('hidden') ? d.getElementById('ovNoticeMsg').textContent : ''; })()")
+    shown = ""
+    for _ in range(150):   # the hello is tried six times, one second each: about 6 s
+        shown = p.ev(FRAME_NOTICE)
+        if shown:
+            break
+        time.sleep(0.1)
+    check("a frame OverView doesn't answer shows the not-connected notice", shown.startswith("Not connected to OverView"), shown)
+    check("the notice has a Try again button", p.ev("!document.getElementById('ovTest').contentDocument.getElementById('ovNoticeRetry').classList.contains('hidden')"))
+    check("the page around the frame shows no notice", p.ev("document.getElementById('ovNotice').classList.contains('hidden')"))
+    # Try again reloads the frame: a marker set on the old window is gone after the reload, and the notice comes back.
+    p.ev("(function(){ var f = document.getElementById('ovTest'); f.contentWindow.__ovMark = 1; f.contentDocument.getElementById('ovNoticeRetry').click(); })()")
+    again = ""
+    for _ in range(150):
+        again = p.ev("(function(){ return document.getElementById('ovTest').contentWindow.__ovMark === undefined ? " + FRAME_NOTICE + " : ''; })()")
+        if again:
+            break
+        time.sleep(0.1)
+    check("Try again reloads the frame, and the notice comes back", again.startswith("Not connected to OverView"), again)
+    p.ev("document.getElementById('ovTest').remove()")
 
 
 if __name__ == "__main__":

@@ -347,7 +347,7 @@
   /* ---------- Print: just the page ---------- */
   @media print{
     body{background:#fff; color:#000}
-    .appbar, .bars, .statusbar, .toast, .ed .copybtn, #docsScreen, #helpScreen, #settingsScreen{display:none !important}
+    .appbar, .bars, .statusbar, .toast, .ed .copybtn, #ovNotice, #docsScreen, #helpScreen, #settingsScreen{display:none !important}
     .writewrap{padding:0} .page{box-shadow:none; border:none; padding:0; max-width:none}
     .ed .blk.code.on, .ed .ic{background:#f4f4f4}
   }
@@ -422,6 +422,9 @@
     </nav>
   </div>
 </header>
+
+<!-- Shown on every screen when this page is inside OverView but not connected to it (or lost the connection) -->
+<div class="banner hidden" id="ovNotice" role="status"><span id="ovNoticeMsg"></span> <button class="btn sm subtle" id="ovNoticeRetry" type="button">Try again</button></div>
 
 <!-- ====== WRITE ====== -->
 <section id="writeScreen">
@@ -595,6 +598,8 @@
 
       <h2 id="help-whatsnew">What's new</h2>
       <dl class="versions">
+        <dt>v1.0.5 &middot; December 2026</dt>
+        <dd>Inside OverView, RunDown now says so when it isn't connected to OverView: documents are then saved on this device only, and a notice with a Try again button stays on screen until the page reloads. The same notice appears if OverView stops answering. A new version of RunDown inside OverView also applies itself once nothing is unsaved, instead of waiting for a Reload click. Standalone, RunDown works as before.</dd>
         <dt>v1.0.4 &middot; December 2026</dt>
         <dd>Fixed documents disappearing on refresh. When the browser's main storage was slow or failed on one load, what you wrote went to a backup copy that the next load never read. That copy now moves into the main storage when it next opens, and if the main storage opens late, RunDown offers a reload to show your documents.</dd>
         <dt>v1.0.3 &middot; October 2026</dt>
@@ -673,7 +678,7 @@
 (function(){
   "use strict";
 
-  var APP_VERSION = "1.0.4";
+  var APP_VERSION = "1.0.5";
   var NS = "runDown:";   // every GitHub Pages project of this user shares one origin, so namespace every key
   var el = function(id){ return document.getElementById(id); };
   var IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
@@ -763,6 +768,16 @@
     return { get: function(k){ return k in m ? m[k] : null; }, set: function(k, v){ m[k] = v; }, remove: function(k){ delete m[k]; }, keys: function(){ return Object.keys(m); } };
   }
   var storeReason = "";   // why this page isn't on IndexedDB (empty while it is)
+  var inFrame = window.parent !== window;   // inside OverView (or another page's frame)
+  // The OverView notice (#ovNotice, shown on every screen). It stays until the page reloads ("Try again" reloads it).
+  function showOvNotice(msg, bad){
+    el("ovNoticeMsg").textContent = msg;
+    el("ovNotice").classList.toggle("bad", !!bad);
+    el("ovNotice").classList.remove("hidden");
+  }
+  function ovNoAnswer(){   // OverView stopped answering during this session: saves now fail, so say so
+    showOvNotice("Lost the connection to OverView, so recent changes may not be saved. Try again to reconnect.", true);
+  }
   /* ---------- Sync inside OverView: when this page is a frame of OverView, its records are kept on OverView's
      server, so every device that opens the app there sees the same ones. On its own address it keeps them in
      this browser, as before. Settings and open tabs stay on each device. ---------- */
@@ -779,7 +794,12 @@
     return new Promise(function(resolve, reject){
       var reqId = ++OV.n;
       OV.pending[reqId] = { resolve: resolve, reject: reject };
-      setTimeout(function(){ if (OV.pending[reqId]){ delete OV.pending[reqId]; reject(new Error("OverView did not answer")); } }, waitMs || 15000);
+      setTimeout(function(){
+        if (!OV.pending[reqId]) return;
+        delete OV.pending[reqId];
+        if (OV.live && msg.op !== "hello") ovNoAnswer();   // a hello that times out is part of joining, not a lost connection
+        reject(new Error("OverView did not answer"));
+      }, waitMs || 15000);
       msg.ovStore = 1; msg.reqId = reqId;
       window.parent.postMessage(msg, "*");
     });
@@ -915,13 +935,16 @@
     setSaveState("error");
     showToast("Couldn't save in this browser (" + ((e && e.message) || e) + "). Download a copy from Export.", "OK", null);
   }
+  var savesOut = 0;   // saves queued or running in saveChain; an update inside OverView waits for this to reach 0
   function putRecord(kind, rec){
     var c = copy(rec);
-    saveChain = saveChain.then(function(){ return store && store.put(kind, c); }).catch(saveFailed);
+    savesOut++;
+    saveChain = saveChain.then(function(){ return store && store.put(kind, c); }).catch(saveFailed).then(function(){ savesOut--; });
     return saveChain;
   }
   function delRecord(kind, id){
-    saveChain = saveChain.then(function(){ return store && store.del(kind, id); }).catch(saveFailed);
+    savesOut++;
+    saveChain = saveChain.then(function(){ return store && store.del(kind, id); }).catch(saveFailed).then(function(){ savesOut--; });
     return saveChain;
   }
 
@@ -2858,7 +2881,7 @@
   function clearAll(){
     var n = Object.keys(DOCS).length;
     if (!window.confirm("Delete everything RunDown keeps in this browser?\n\n" + plural(n, "document") + " with their pictures, and your settings.\n\nThis can't be undone. Use Export all first if you want a copy.")) return;
-    clearTimeout(saveTimer); curId = null;
+    clearTimeout(saveTimer); saveTimer = null; curId = null;
     saveChain.then(function(){
       return Promise.all(Object.keys(DOCS).map(function(id){ return store.del("docs", id); }).concat(Object.keys(ASSETS).map(function(id){ return store.del("assets", id); })));
     }).then(function(){
@@ -2903,7 +2926,7 @@
   var swReg = null, swReloading = false;
   function setupServiceWorker(){
     if (!("serviceWorker" in navigator) || !/^https?:$/.test(location.protocol)) return;
-    navigator.serviceWorker.addEventListener("controllerchange", function(){ if (swReloading) location.reload(); });
+    navigator.serviceWorker.addEventListener("controllerchange", function(){ if (swReloading) flushSave().then(function(){ location.reload(); }); });
     navigator.serviceWorker.register("sw.js").then(function(reg){
       swReg = reg;
       if (reg.waiting && navigator.serviceWorker.controller) offerUpdate();
@@ -2915,7 +2938,20 @@
       setInterval(function(){ reg.update().catch(function(){}); }, 3600000);
     }).catch(function(){});
   }
-  function offerUpdate(){ showToast("A new version of RunDown is ready.", "Reload", applyUpdate, "update"); }
+  // Inside OverView there is no toast: the waiting version is applied once no save is pending or in flight.
+  // Standalone, the user is asked with the toast, as before.
+  var autoWaiting = false;
+  function offerUpdate(){
+    if (inFrame){
+      if (!autoWaiting){ autoWaiting = true; waitThenApply(); }
+      return;
+    }
+    showToast("A new version of RunDown is ready.", "Reload", applyUpdate, "update");
+  }
+  function waitThenApply(){
+    if (saveTimer || savesOut > 0){ setTimeout(waitThenApply, 500); return; }   // a save is pending or in flight: let it finish first
+    applyUpdate();
+  }
   function applyUpdate(){
     if (!swReg || !swReg.waiting){ location.reload(); return; }
     var waiting = swReg.waiting;
@@ -3243,10 +3279,12 @@
   if (window.ResizeObserver) new ResizeObserver(setDbh).observe(el("bars").firstElementChild); else setDbh();
   setupAppSwitch();
   setupServiceWorker();
+  el("ovNoticeRetry").addEventListener("click", function(){ location.reload(); });
   var migrateError = null;
   openStore().then(function(s){
     store = s;
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){});   // not awaited: it can sit unresolved
+    if (inFrame && s.kind !== "overview") showOvNotice("Not connected to OverView. Documents are saved on this device only and won't appear on your other devices.", false);
     if (s.kind !== "indexeddb" && s.kind !== "overview"){
       var b = el("storageBanner"), slow = /did not respond/.test(storeReason);
       b.classList.remove("hidden");
